@@ -35,6 +35,9 @@ dependencies = [
   "pyyaml",
   "scikit-image",
   "tifffile",
+  "pyvista>=0.47.1",
+  "vtk>=9.6.0",
+  "pyvistaqt>=0.11.3",
 ]
 dynamic = ["readme", "version"]
 
