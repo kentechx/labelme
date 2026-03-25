@@ -8,6 +8,7 @@ from .image import img_data_to_pil
 from .image import img_data_to_png_data
 from .image import img_pil_to_data
 from .image import img_qt_to_arr
+from .mesh import resolve_matching_stl_path
 from .qt import addActions
 from .qt import distance
 from .qt import distancetoline

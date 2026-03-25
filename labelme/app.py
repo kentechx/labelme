@@ -45,6 +45,7 @@ from labelme.widgets import FileDialogPreview
 from labelme.widgets import LabelDialog
 from labelme.widgets import LabelListWidget
 from labelme.widgets import LabelListWidgetItem
+from labelme.widgets import MeshViewerWidget
 from labelme.widgets import StatusStats
 from labelme.widgets import ToolBar
 from labelme.widgets import UniqueLabelQListWidget
@@ -88,7 +89,10 @@ class _StatusBarWidgets(NamedTuple):
 class _CanvasWidgets(NamedTuple):
     canvas: Canvas
     zoom_widget: ZoomWidget
+    scroll_area: QtWidgets.QScrollArea
     scroll_bars: dict[Qt.Orientation, QtWidgets.QScrollBar]
+    splitter: QtWidgets.QSplitter
+    mesh_viewer: MeshViewerWidget
 
 
 class _DockWidgets(NamedTuple):
@@ -142,6 +146,7 @@ class _Actions(NamedTuple):
     zoom_out: QtWidgets.QAction
     zoom_org: QtWidgets.QAction
     reset_layout: QtWidgets.QAction
+    toggle_mesh_viewer: QtWidgets.QAction
     fill_drawing: QtWidgets.QAction
     hide_all: QtWidgets.QAction
     show_all: QtWidgets.QAction
@@ -195,6 +200,8 @@ class MainWindow(QtWidgets.QMainWindow):
     _zoom_values: dict[str, tuple[_ZoomMode, int]]
     _brightness_contrast_values: dict[str, tuple[int | None, int | None]]
     _scroll_values: dict[Qt.Orientation, dict[str, float]]
+    _mesh_panel_sizes: list[int]
+    _mesh_panel_sizes_initialized: bool
     _default_state: QtCore.QByteArray
 
     def __init__(
@@ -246,6 +253,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._docks = self._setup_dock_widgets()
 
         self.setAcceptDrops(True)
+        self._mesh_panel_sizes = self._default_mesh_panel_sizes()
+        self._mesh_panel_sizes_initialized = False
         self._canvas_widgets = self._setup_canvas()
 
         self._actions = self._setup_actions()
@@ -606,6 +615,14 @@ class MainWindow(QtWidgets.QMainWindow):
             slot=self._reset_layout,
             icon="layout-duotone.svg",
         )
+        toggle_mesh_viewer = action(
+            text=self.tr("Mesh Viewer"),
+            slot=self.toggleMeshPanel,
+            icon="layout-duotone.svg",
+            tip=self.tr("Show or hide the STL mesh viewer"),
+            checkable=True,
+            checked=True,
+        )
         fill_drawing = action(
             self.tr("Fill Drawing Polygon"),
             self._canvas_widgets.canvas.setFillDrawing,
@@ -764,6 +781,7 @@ class MainWindow(QtWidgets.QMainWindow):
             zoom_out=zoom_out,
             zoom_org=zoom_org,
             reset_layout=reset_layout,
+            toggle_mesh_viewer=toggle_mesh_viewer,
             fill_drawing=fill_drawing,
             hide_all=hide_all,
             show_all=show_all,
@@ -844,6 +862,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._docks.label_dock.toggleViewAction(),
                 self._docks.shape_dock.toggleViewAction(),
                 self._docks.file_dock.toggleViewAction(),
+                self._actions.toggle_mesh_viewer,
                 None,
                 self._actions.reset_layout,
                 None,
@@ -912,6 +931,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._actions.delete,
                     self._actions.undo,
                     self._actions.brightness_contrast,
+                    self._actions.toggle_mesh_viewer,
                     None,
                     self._actions.fit_window,
                     self._actions.zoom_widget_action,
@@ -965,7 +985,7 @@ class MainWindow(QtWidgets.QMainWindow):
         #
         # Bump this when dock/toolbar layout changes to reset window state
         # for users upgrading from an older version.
-        SETTINGS_VERSION: int = 1
+        SETTINGS_VERSION: int = 2
         if self.settings.value("settingsVersion", 0, type=int) != SETTINGS_VERSION:
             self._reset_layout()
             self.settings.setValue("settingsVersion", SETTINGS_VERSION)
@@ -1029,12 +1049,25 @@ class MainWindow(QtWidgets.QMainWindow):
         canvas.selectionChanged.connect(self.shapeSelectionChanged)
         canvas.drawingPolygon.connect(self.toggleDrawingSensitive)
 
-        self.setCentralWidget(scroll_area)
+        mesh_viewer = MeshViewerWidget(parent=self)
+        splitter = QtWidgets.QSplitter(Qt.Horizontal)
+        splitter.addWidget(scroll_area)
+        splitter.addWidget(mesh_viewer)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setCollapsible(0, False)
+        splitter.setCollapsible(1, True)
+        splitter.setSizes(self._mesh_panel_sizes)
+
+        self.setCentralWidget(splitter)
 
         return _CanvasWidgets(
             canvas=canvas,
             zoom_widget=zoom_widget,
+            scroll_area=scroll_area,
             scroll_bars=scroll_bars,
+            splitter=splitter,
+            mesh_viewer=mesh_viewer,
         )
 
     def _setup_dock_widgets(self) -> _DockWidgets:
@@ -1229,6 +1262,73 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_status_message(self, message: str, delay: int = 500) -> None:
         self.statusBar().showMessage(message, delay)
 
+    def _default_mesh_panel_sizes(self) -> list[int]:
+        return [3, 2]
+
+    def toggleMeshPanel(self, visible: bool) -> None:
+        self._set_mesh_panel_visible(visible)
+
+    def _set_mesh_panel_visible(self, visible: bool) -> None:
+        splitter = self._canvas_widgets.splitter
+        mesh_viewer = self._canvas_widgets.mesh_viewer
+
+        if visible:
+            if not self._mesh_panel_sizes_initialized:
+                self._initialize_mesh_panel_sizes()
+            mesh_viewer.show()
+            splitter.setSizes(self._mesh_panel_sizes)
+        else:
+            sizes = splitter.sizes()
+            if len(sizes) == 2 and sizes[1] > 0:
+                self._mesh_panel_sizes = sizes
+            mesh_viewer.hide()
+            splitter.setSizes([1, 0])
+
+        self._actions.toggle_mesh_viewer.setChecked(visible)
+
+    def _initialize_mesh_panel_sizes(self) -> None:
+        splitter_width = self._canvas_widgets.splitter.size().width()
+        if splitter_width <= 0:
+            return
+
+        left_weight, right_weight = self._default_mesh_panel_sizes()
+        total_weight = left_weight + right_weight
+        right_width = max(1, int(splitter_width * right_weight / total_weight))
+        right_width = max(
+            right_width,
+            self._canvas_widgets.mesh_viewer.minimumSizeHint().width(),
+        )
+        left_width = max(1, splitter_width - right_width)
+        self._mesh_panel_sizes = [left_width, right_width]
+        self._mesh_panel_sizes_initialized = True
+
+    def _apply_initial_mesh_panel_sizes(self) -> None:
+        if self._mesh_panel_sizes_initialized:
+            return
+        self._initialize_mesh_panel_sizes()
+        if (
+            self._mesh_panel_sizes_initialized
+            and self._actions.toggle_mesh_viewer.isChecked()
+        ):
+            self._canvas_widgets.mesh_viewer.show()
+            self._canvas_widgets.splitter.setSizes(self._mesh_panel_sizes)
+
+    def _refresh_mesh_viewer(self) -> str | None:
+        mesh_path = utils.resolve_matching_stl_path(self._image_path)
+        if mesh_path is None:
+            return None
+        if not osp.exists(mesh_path):
+            self._canvas_widgets.mesh_viewer.clear_mesh(preserve_camera=True)
+            return self.tr("No matching STL found for %s") % osp.basename(mesh_path)
+
+        try:
+            self._canvas_widgets.mesh_viewer.load_mesh(mesh_path)
+        except Exception as e:
+            logger.warning("Failed to load STL mesh {!r}: {}", mesh_path, e)
+            self._canvas_widgets.mesh_viewer.clear_mesh(preserve_camera=True)
+            return self.tr("Could not load mesh %s") % osp.basename(mesh_path)
+        return None
+
     def _submit_ai_prompt(self, _) -> None:
         if (
             self._canvas_widgets.canvas.createMode
@@ -1310,7 +1410,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._load_shapes(shapes, replace=False)
         self.setDirty()
 
-    def resetState(self) -> None:
+    def resetState(self, clear_mesh: bool = True) -> None:
         self._docks.label_list.clear()
         self._filename = None
         self._image_path = None
@@ -1318,6 +1418,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._label_file = None
         self._other_data = None
         self._canvas_widgets.canvas.resetState()
+        if clear_mesh:
+            self._canvas_widgets.mesh_viewer.clear_mesh(preserve_camera=False)
 
     def currentItem(self) -> LabelListWidgetItem | None:
         items = self._docks.label_list.selectedItems()
@@ -1979,7 +2081,8 @@ class MainWindow(QtWidgets.QMainWindow):
             == (Qt.ControlModifier | Qt.ShiftModifier)
             else []
         )
-        self.resetState()
+        self._canvas_widgets.mesh_viewer.clear_mesh(preserve_camera=True)
+        self.resetState(clear_mesh=False)
         self._canvas_widgets.canvas.setEnabled(False)
         if filename is None:
             filename = self.settings.value("filename", "")
@@ -2088,10 +2191,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
         self.brightnessContrast(value=False, is_initial_load=True)
         self._paint_canvas()
+        mesh_warning = self._refresh_mesh_viewer()
         self.addRecentFile(self._filename)
         self.toggleActions(True)
         self._canvas_widgets.canvas.setFocus()
-        self.show_status_message(self.tr("Loaded %s") % osp.basename(filename))
+        if mesh_warning:
+            self.show_status_message(mesh_warning, delay=2000)
+        else:
+            self.show_status_message(self.tr("Loaded %s") % osp.basename(filename))
         logger.info(
             "Loaded file: {!r} in {:.0f}ms",
             filename,
@@ -2108,6 +2215,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self._adjust_scale()
         super().resizeEvent(a0)
 
+    def showEvent(self, a0: QtGui.QShowEvent) -> None:
+        super().showEvent(a0)
+        if not self._mesh_panel_sizes_initialized:
+            self.queueEvent(self._apply_initial_mesh_panel_sizes)
+
     def _paint_canvas(self) -> None:
         if self._image.isNull():
             logger.warning("image is null, cannot paint canvas")
@@ -2123,8 +2235,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def scaleFitWindow(self) -> float:
         EPSILON_TO_HIDE_SCROLLBAR: float = 2.0
-        w1: float = self.centralWidget().width() - EPSILON_TO_HIDE_SCROLLBAR
-        h1: float = self.centralWidget().height() - EPSILON_TO_HIDE_SCROLLBAR
+        viewport = self._canvas_widgets.scroll_area.viewport()
+        w1: float = viewport.width() - EPSILON_TO_HIDE_SCROLLBAR
+        h1: float = viewport.height() - EPSILON_TO_HIDE_SCROLLBAR
         a1: float = w1 / h1
 
         w2: float = self._canvas_widgets.canvas.pixmap.width()
@@ -2135,7 +2248,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def scaleFitWidth(self):
         EPSILON_TO_HIDE_SCROLLBAR: float = 15.0
-        w = self.centralWidget().width() - EPSILON_TO_HIDE_SCROLLBAR
+        w = self._canvas_widgets.scroll_area.viewport().width()
+        w = w - EPSILON_TO_HIDE_SCROLLBAR
         return w / self._canvas_widgets.canvas.pixmap.width()
 
     def enableSaveImageWithData(self, enabled):
@@ -2145,6 +2259,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _reset_layout(self):
         self.settings.remove("window/state")
         self.restoreState(self._default_state)
+        self._mesh_panel_sizes = self._default_mesh_panel_sizes()
+        self._mesh_panel_sizes_initialized = False
+        self._set_mesh_panel_visible(True)
 
     def closeEvent(self, a0: QtGui.QCloseEvent) -> None:
         if not self._can_continue():
