@@ -193,6 +193,9 @@ class MeshViewerWidget(QtWidgets.QWidget):
         if self._plotter is not None:
             self._clear_plotter()
 
+    def is_mesh_loaded(self) -> bool:
+        return self._is_mesh_loaded
+
     def reset_view(self) -> None:
         if self._default_camera_state is None:
             return

@@ -621,7 +621,7 @@ class MainWindow(QtWidgets.QMainWindow):
             icon="layout-duotone.svg",
             tip=self.tr("Show or hide the STL mesh viewer"),
             checkable=True,
-            checked=True,
+            checked=False,
         )
         fill_drawing = action(
             self.tr("Fill Drawing Polygon"),
@@ -1001,6 +1001,8 @@ class MainWindow(QtWidgets.QMainWindow):
         ) and (primary_screen := QtWidgets.QApplication.primaryScreen()):
             self.move(primary_screen.availableGeometry().topLeft())
 
+        self._set_mesh_panel_visible(self._actions.toggle_mesh_viewer.isChecked())
+
         if filename:
             if osp.isdir(filename):
                 self._import_images_from_dir(
@@ -1267,6 +1269,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def toggleMeshPanel(self, visible: bool) -> None:
         self._set_mesh_panel_visible(visible)
+        if not visible or self._image_path is None:
+            return
+
+        if self._canvas_widgets.mesh_viewer.is_mesh_loaded():
+            return
+
+        mesh_warning = self._refresh_mesh_viewer()
+        if mesh_warning:
+            self.show_status_message(mesh_warning, delay=2000)
 
     def _set_mesh_panel_visible(self, visible: bool) -> None:
         splitter = self._canvas_widgets.splitter
@@ -2191,7 +2202,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
         self.brightnessContrast(value=False, is_initial_load=True)
         self._paint_canvas()
-        mesh_warning = self._refresh_mesh_viewer()
+        mesh_warning = (
+            self._refresh_mesh_viewer()
+            if self._actions.toggle_mesh_viewer.isChecked()
+            else None
+        )
         self.addRecentFile(self._filename)
         self.toggleActions(True)
         self._canvas_widgets.canvas.setFocus()
@@ -2261,7 +2276,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.restoreState(self._default_state)
         self._mesh_panel_sizes = self._default_mesh_panel_sizes()
         self._mesh_panel_sizes_initialized = False
-        self._set_mesh_panel_visible(True)
+        self._set_mesh_panel_visible(False)
 
     def closeEvent(self, a0: QtGui.QCloseEvent) -> None:
         if not self._can_continue():
